@@ -707,6 +707,30 @@ def ir_deleted_users(page):
 # ESPERAR RESULTADO ESTABLE
 # ============================================================
 
+def coincidencias_visibles_papelera(frame, nombre):
+    """Devuelve None mientras la tabla no permita afirmar un resultado."""
+    if frame.locator('[aria-busy="true"]:visible, [role="progressbar"]:visible').count():
+        return None
+
+    buscado = normalizar(nombre)
+    if not buscado:
+        return None
+    filas = frame.locator('tr:visible, [role="row"]:visible, [role="listitem"]:visible')
+    coincidencias = sum(
+        any(buscado in normalizar(linea) for linea in texto.splitlines())
+        for texto in filas.all_inner_texts()
+    )
+    texto = normalizar(frame.locator("body").inner_text(timeout=1000))
+    vacia = re.search(
+        r"\b(?:0 users? found|no users? found|no results(?: found)?|"
+        r"there are no users|there are no items to show|no items to display|"
+        r"we (?:couldn't|could not) find any results)\b", texto
+    )
+    if vacia:
+        return None if coincidencias else 0
+    return coincidencias or None
+
+
 def esperar_resultado(
     frame,
     nombre,
@@ -753,6 +777,21 @@ def esperar_resultado(
                 )
             )
 
+            continue
+
+        if args.modo == "deleted" and esperado == "auto":
+            try:
+                cantidad_visible = coincidencias_visibles_papelera(frame, nombre)
+            except PlaywrightTimeoutError:
+                cantidad_visible = None
+            if cantidad_visible is None or cantidad_visible != estado_anterior:
+                confirmaciones = 0
+            estado_anterior = cantidad_visible
+            if cantidad_visible is not None:
+                confirmaciones += 1
+                if confirmaciones >= CONFIRMACIONES_ESTABLES:
+                    return cantidad_visible
+            time.sleep(INTERVALO_POLL)
             continue
 
         try:
@@ -992,7 +1031,7 @@ def extraer_usuario_visible(frame, nombre, busqueda):
         if not nombre_coincide and not upn_coincide:
             continue
 
-        tipo = celdas.nth(3).inner_text(timeout=3000).strip()
+        tipo = celdas.nth(4).inner_text(timeout=3000).strip()
 
         if object_id_match is None or upn_match is None:
             raise RuntimeError(
@@ -1248,12 +1287,17 @@ def procesar_captura(browser):
 
     if RESULTADO_JSON is not None:
 
-        if args.modo != "all" or args.esperado != "auto":
+        if args.esperado != "auto":
             raise RuntimeError(
-                "--resultado-json requiere --modo all --esperado auto."
+                "--resultado-json requiere --esperado auto."
             )
 
-        if estado_resultado == "encontrado":
+        if args.modo == "deleted":
+            cantidad = coincidencias_visibles_papelera(frame, args.nombre)
+            if cantidad is None or cantidad != estado_resultado:
+                raise RuntimeError("La tabla de Deleted users cambio antes de la captura.")
+            resultado_portal = {"coincidenciasVisibles": cantidad}
+        elif estado_resultado == "encontrado":
             resultado_portal = extraer_usuario_visible(
                 frame,
                 args.nombre,

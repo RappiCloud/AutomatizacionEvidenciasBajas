@@ -382,7 +382,7 @@ function Conectar-Graph {
 
     $scopesNecesarios = @(
         "User.Read.All",
-        "User.DeleteRestore.All"
+        "User.ReadWrite.All"
     )
 
     $contexto = Get-MgContext
@@ -502,87 +502,6 @@ function Obtener-UsuarioActivo {
 }
 
 
-function Buscar-UsuarioEliminadoPorNombre {
-
-    param(
-        [string]$Nombre
-    )
-
-    $eliminados = New-Object 'System.Collections.Generic.List[object]'
-
-    $uri = (
-        "https://graph.microsoft.com/v1.0/directory/deletedItems/" +
-        "microsoft.graph.user" +
-        "?`$select=id,displayName,userPrincipalName,deletedDateTime" +
-        "&`$top=999"
-    )
-
-    while (-not [string]::IsNullOrWhiteSpace($uri)) {
-
-        $respuesta = Invoke-MgGraphRequest `
-            -Method GET `
-            -Uri $uri `
-            -ErrorAction Stop
-
-        foreach ($usuarioEliminado in @($respuesta.value)) {
-            $eliminados.Add($usuarioEliminado)
-        }
-
-        $uri = [string]$respuesta.'@odata.nextLink'
-
-    }
-
-    # Primero coincidencia exacta
-
-    $coincidencias = @(
-        $eliminados |
-        Where-Object {
-            $_.DisplayName -and
-            (Normalizar-TextoComparacion $_.DisplayName) -eq
-            (Normalizar-TextoComparacion $Nombre)
-        }
-    )
-
-    # Si no existe exacta, permitir que el nombre del Excel
-    # este contenido dentro del nombre de Azure
-
-    if ($coincidencias.Count -eq 0) {
-
-        $coincidencias = @(
-            $eliminados |
-            Where-Object {
-
-                $_.DisplayName -and
-
-                (Normalizar-TextoComparacion $_.DisplayName).IndexOf(
-                    (Normalizar-TextoComparacion $Nombre),
-                    [StringComparison]::OrdinalIgnoreCase
-                ) -ge 0
-
-            }
-        )
-
-    }
-
-    if ($coincidencias.Count -gt 0) {
-
-        Write-Host (
-            "Deleted users coincidentes: " +
-            $coincidencias.Count
-        ) -ForegroundColor Yellow
-
-        # En este punto solamente se determina que el usuario esta
-        # inactivo. No se restaura ni se elimina ningun objeto de la papelera,
-        # por lo que varias coincidencias no impiden continuar.
-        return [PSCustomObject]@{
-            Cantidad = $coincidencias.Count
-            Usuarios = $coincidencias
-        }
-
-    }
-
-    return $null
-}
 
 
 # ==========================================================
@@ -1469,7 +1388,6 @@ function Procesar-Fila {
     # ======================================================
 
     $usuarioActivo = $null
-    $usuarioEliminado = $null
 
     if ($resultadoPortal.encontrado -eq $true) {
 
@@ -1545,19 +1463,7 @@ function Procesar-Fila {
     }
     else {
 
-        $usuarioEliminado = Buscar-UsuarioEliminadoPorNombre `
-            -Nombre $datos.Nombre
-
-        if ($null -ne $usuarioEliminado) {
-
-            $escenario = "Usuario Inactivo"
-
-        }
-        else {
-
-            $escenario = "Usuario No Existe"
-
-        }
+        $escenario = "Consultar papelera"
 
     }
 
@@ -1768,61 +1674,41 @@ function Procesar-Fila {
 
 
     # ======================================================
-    # USUARIO INACTIVO
+    # BUSQUEDA Y EVIDENCIA EN DELETED USERS
     # ======================================================
 
-    if ($escenario -eq "Usuario Inactivo") {
-
-        Capturar-Azure `
+    if ($escenario -eq "Consultar papelera") {
+        $resultadoPapelera = Capturar-Azure `
             -Modo "deleted" `
             -Busqueda $datos.Nombre `
             -Nombre $datos.Nombre `
-            -Esperado "encontrado" `
-            -Salida $imagenDespues
+            -Esperado "auto" `
+            -Salida $imagenDespues `
+            -ResultadoJson (Join-Path $carpetaUsuario "resultado_papelera.json")
+
+        $cantidad = $resultadoPapelera.coincidenciasVisibles
+        if ($cantidad -isnot [int] -and $cantidad -isnot [long]) {
+            throw "El portal no confirmo el resultado de Deleted users."
+        }
+        if ($cantidad -lt 0) {
+            throw "Cantidad de coincidencias no valida."
+        }
+        $accion = if ($cantidad -eq 0) {
+            "Usuario No Existe"
+        } elseif ($cantidad -eq 1) {
+            "Usuario Inactivo"
+        } else {
+            "Varias coincidencias en papelera"
+        }
 
         Insertar-ImagenExcel `
             -NumeroFila $NumeroFila `
             -Columna "E" `
             -ImagenPath $imagenDespues
 
-        Escribir-AccionExcel `
-            -NumeroFila $NumeroFila `
-            -Accion "Usuario Inactivo"
-
+        Escribir-AccionExcel -NumeroFila $NumeroFila -Accion $accion
         Guardar-SesionExcel
-
-        Write-Host "USUARIO INACTIVO COMPLETADO." -ForegroundColor Green
-
-        return
-    }
-
-
-    # ======================================================
-    # USUARIO NO EXISTE
-    # ======================================================
-
-    if ($escenario -eq "Usuario No Existe") {
-
-        Capturar-Azure `
-            -Modo "deleted" `
-            -Busqueda $datos.Nombre `
-            -Nombre $datos.Nombre `
-            -Esperado "no_encontrado" `
-            -Salida $imagenDespues
-
-        Insertar-ImagenExcel `
-            -NumeroFila $NumeroFila `
-            -Columna "E" `
-            -ImagenPath $imagenDespues
-
-        Escribir-AccionExcel `
-            -NumeroFila $NumeroFila `
-            -Accion "Usuario No Existe"
-
-        Guardar-SesionExcel
-
-        Write-Host "USUARIO NO EXISTE COMPLETADO." -ForegroundColor Green
-
+        Write-Host "$accion (filas visibles: $cantidad)." -ForegroundColor Green
         return
     }
 
